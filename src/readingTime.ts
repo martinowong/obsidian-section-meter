@@ -464,7 +464,9 @@ export function createWritingTargetTextEdit(
 }
 
 function countWords(readable: string): number {
-  const words = readable.match(/[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*/gu);
+  // Apostrophes and hyphens join word parts, including the typographic ones
+  // editors insert automatically: ’ ‘ ʼ and ‐ ‑ (so "John’s" is one word).
+  const words = readable.match(/[\p{L}\p{N}]+(?:['\u2018\u2019\u02BC\u2010\u2011-][\p{L}\p{N}]+)*/gu);
   return words?.length ?? 0;
 }
 

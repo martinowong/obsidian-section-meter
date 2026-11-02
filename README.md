@@ -126,7 +126,7 @@ Heading and title badges work in both the editor and Reading view, using the sam
 Settings are grouped by what you're adjusting, with a live preview at the top that you can pin while you scroll:
 
 - **Badges:** show stats beside headings and below the note title, choose words, reading time, or characters, and hide sections shorter than a word count
-- **Status bar:** whole-note and selected-text stats, with their own choice of words, reading time, or characters
+- **Status bar:** whole-note and selected-text stats, with their own choice of words, reading time, or characters; turn off both whole-note and selected-text stats to hide the status bar completely
 - **Writing targets:** count, percentage, or remaining labels; theme-accent or classic progress colours; the overage warning; target lines as chips; reached notifications; quick presets; and the mobile sticky meter
 - **Label format:** compact labels, minutes-only reading time, and the separator
 - **Counting:** reading speed and whether character counts include spaces

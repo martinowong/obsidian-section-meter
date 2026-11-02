@@ -693,6 +693,32 @@ describe("editor badge integration", () => {
     plugin.onunload();
   });
 
+  it("hides the status bar entirely, targets included, when both status bar options are off (issue #5)", async () => {
+    const app = { vault: { on: () => ({}) }, workspace: {
+      getLeavesOfType: () => [], getActiveViewOfType: () => null,
+      on: () => ({}), onLayoutReady: () => {}
+    }} as unknown as App;
+    const plugin = new SectionMeterPlugin(app, {} as PluginManifest);
+    await plugin.onload();
+    const statusBar = document.querySelector<HTMLElement>(".section-meter-status-bar")!;
+    const note = { wordCount: 3, characterCount: 13, seconds: 1, label: "3 words", target: null };
+    const sectionTarget = { metric: "words", targetValue: 10, currentValue: 3, percent: 30,
+      isComplete: false, isOverageWarning: false, label: "3 / 10 w" };
+    const show = (noteStats: boolean, selectionStats: boolean) => {
+      plugin.settings = { ...plugin.settings, showStatusBarNoteStats: noteStats, showStatusBarSelectionStats: selectionStats };
+      (plugin as unknown as { updateStatusBar(status: unknown): void }).updateStatusBar({ note, selection: null, sectionTarget });
+    };
+
+    show(false, false);
+    expect(statusBar.classList.contains("section-meter-status-bar-hidden")).toBe(true);
+    expect(statusBar.textContent).toBe("");
+
+    show(false, true);
+    expect(statusBar.classList.contains("section-meter-status-bar-hidden")).toBe(false);
+    expect(statusBar.textContent).toContain("Target: 3 / 10 w");
+    plugin.onunload();
+  });
+
   it("does not publish inactive editor statistics into the shared status bar", () => {
     const publish = vi.fn();
     const editor = createEditor("# Inactive\nhello", false, {

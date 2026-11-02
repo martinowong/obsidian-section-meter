@@ -151,6 +151,14 @@ describe("countReadableWords", () => {
     expect(countReadableWords("It's well-known -- really.")).toBe(3);
   });
 
+  it("keeps typographic apostrophes and hyphens inside words (issue #5)", () => {
+    expect(countReadableWords("John\u2019s book")).toBe(2);
+    expect(countReadableWords("\u2018twas the night")).toBe(3);
+    expect(countReadableWords("it\u2019s well\u2011known and long\u2010awaited")).toBe(4);
+    expect(countReadableWords("Hawai\u02BBi")).toBe(1);
+    expect(countReadableWords("\u2019quoted\u2019 words")).toBe(2);
+  });
+
   it("matches the previous counters across generated ASCII prose", () => {
     let seed = 0x5ec710;
     const random = () => {

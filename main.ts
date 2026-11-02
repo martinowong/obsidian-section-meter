@@ -748,10 +748,13 @@ export default class SectionMeterPlugin extends Plugin {
       return;
     }
 
+    // With both status bar options off, show nothing at all, including targets.
+    const statusBarEnabled = this.settings.showStatusBarNoteStats || this.settings.showStatusBarSelectionStats;
+    const sectionTarget = statusBarEnabled ? status?.sectionTarget ?? null : null;
     const hasVisibleStatus = Boolean(
       (this.settings.showStatusBarNoteStats && status?.note)
       || (this.settings.showStatusBarSelectionStats && status?.selection)
-      || status?.sectionTarget
+      || sectionTarget
     );
     const renderKey = hasVisibleStatus
       ? createStatusBarRenderKey(status, this.settings)
@@ -779,14 +782,14 @@ export default class SectionMeterPlugin extends Plugin {
       partLabels.push(`Selection: ${formatStatusBarStats(status.selection, this.settings)}`);
     }
 
-    if (status?.sectionTarget) {
+    if (sectionTarget) {
       if (partLabels.length > 0) {
         this.statusBarItem.appendChild(createStatusBarSeparatorEl());
       }
 
-      const targetPart = createStatusBarTargetEl(status.sectionTarget);
+      const targetPart = createStatusBarTargetEl(sectionTarget);
       this.statusBarItem.appendChild(targetPart);
-      partLabels.push(formatTargetProgressForStatus(status.sectionTarget));
+      partLabels.push(formatTargetProgressForStatus(sectionTarget));
     }
 
     if (partLabels.length === 0) {
@@ -2795,7 +2798,7 @@ function createSettingsStatusBarParts(settings: SectionMeterSettings): HTMLEleme
   if (parts.length === 0) {
     const emptyEl = createSpan();
     emptyEl.className = "section-meter-settings-preview-statusbar-empty";
-    emptyEl.textContent = "Only active section targets appear";
+    emptyEl.textContent = "The status bar is hidden";
     parts.push(emptyEl);
   }
 

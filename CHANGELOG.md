@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2
+
+- **Bugfix:** Words with curly apostrophes, such as "John’s", and words joined by typographic hyphens now count as one word.
+- **Bugfix:** Turning off both whole-note and selected-text status bar stats now hides the status bar completely, including the current section's target.
+
 ## 1.5.1
 
 - **Faster counting:** notes with writing targets now count up to 30% faster, with identical results.

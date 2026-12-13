@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 - **New:** Wrap text in `^^` to keep it in your note without counting it, such as notes to yourself or research reminders. Excluded text appears faded in the editor, and you can change the marker or turn it off in the Counting settings.
 - **Bugfix:** A `<` in your writing, as in "a < b" or "I <3 this", no longer hides the text after it, and notes with many of them count instantly instead of slowing down.

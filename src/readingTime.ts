@@ -20,6 +20,7 @@ export interface SectionMeterSettings {
   compactMinutesLabel: string;
   showTimeAsMinutesOnly: boolean;
   countCharactersWithSpaces: boolean;
+  excludeMarker: string;
   labelSeparator: string;
   minimumWordCount: number;
   hideEmptySections: boolean;
@@ -140,7 +141,7 @@ const DEFAULT_WORDS_PER_MINUTE = 200;
 export function parseHeadingSections(markdown: string): HeadingSection[] {
   const lines = splitLines(withoutMarkdownComments(markdown, true));
   const headings: HeadingCandidate[] = [];
-  let inFence: { marker: string; length: number } | null = null;
+  let inFence: Fence | null = null;
   let inFrontmatter = lines[0]?.text.trim() === "---";
 
   for (let index = 0; index < lines.length; index++) {
@@ -158,7 +159,7 @@ export function parseHeadingSections(markdown: string): HeadingSection[] {
     if (fence) {
       if (!inFence) {
         inFence = fence;
-      } else if (fence.marker === inFence.marker && fence.length >= inFence.length) {
+      } else if (closesFence(inFence, fence)) {
         inFence = null;
       }
       continue;
@@ -219,8 +220,9 @@ export function summarizeSectionReadingTimes(
 ): SectionMeterSummary[] {
   const targets = parseWritingTargetLines(markdown);
   const sections = parseHeadingSections(markdown);
+  const countable = maskExcludedText(markdown, settings.excludeMarker);
 
-  return summarizeParsedSections(markdown, settings, sections, targets);
+  return summarizeParsedSections(countable, settings, sections, targets);
 }
 
 export function summarizeReadingTimes(
@@ -229,10 +231,11 @@ export function summarizeReadingTimes(
 ): ReadingTimeSummaries {
   const targets = parseWritingTargetLines(markdown);
   const sections = parseHeadingSections(markdown);
+  const countable = maskExcludedText(markdown, settings.excludeMarker);
 
   return {
-    sections: summarizeParsedSections(markdown, settings, sections, targets),
-    note: summarizeParsedNote(markdown, settings, sections, targets)
+    sections: summarizeParsedSections(countable, settings, sections, targets),
+    note: summarizeParsedNote(countable, settings, sections, targets)
   };
 }
 
@@ -273,8 +276,9 @@ export function summarizeNoteReadingTime(
 ): NoteMeterSummary {
   const targets = parseWritingTargetLines(markdown);
   const sections = parseHeadingSections(markdown);
+  const countable = maskExcludedText(markdown, settings.excludeMarker);
 
-  return summarizeParsedNote(markdown, settings, sections, targets);
+  return summarizeParsedNote(countable, settings, sections, targets);
 }
 
 function summarizeParsedNote(
@@ -356,12 +360,18 @@ export function shouldShowSummary(
   return summary.wordCount >= Math.max(0, settings.minimumWordCount);
 }
 
-export function countReadableWords(markdown: string): number {
-  return countReadableStats(stripMarkdownToReadableText(markdown), true).wordCount;
+export function countReadableWords(markdown: string, excludeMarker = ""): number {
+  const countable = maskExcludedText(markdown, excludeMarker);
+  return countReadableStats(stripMarkdownToReadableText(countable), true).wordCount;
 }
 
-export function countReadableCharacters(markdown: string, includeSpaces = true): number {
-  return countReadableStats(stripMarkdownToReadableText(markdown), includeSpaces).characterCount;
+export function countReadableCharacters(
+  markdown: string,
+  includeSpaces = true,
+  excludeMarker = ""
+): number {
+  const countable = maskExcludedText(markdown, excludeMarker);
+  return countReadableStats(stripMarkdownToReadableText(countable), includeSpaces).characterCount;
 }
 
 export function parseWritingTargetLine(line: string): WritingTarget | null {
@@ -663,6 +673,11 @@ function normalizeCompactLabel(value: string, fallback: string): string {
 }
 
 function stripMarkdownToReadableText(markdown: string, isWholeDocument = true): string {
+  if (markdown.includes(EXCLUDED_TEXT_MASK)) {
+    // Excluded text collapses to one space, like a comment, so it adds nothing
+    // to character counts and cannot join the words on either side.
+    markdown = markdown.replace(EXCLUDED_TEXT_PATTERN, " ");
+  }
   markdown = withoutMarkdownComments(markdown, false, isWholeDocument);
   if (canUsePlainTextFastPath(markdown)) {
     return stripPlainText(markdown);
@@ -680,8 +695,7 @@ function stripMarkdownToReadableText(markdown: string, isWholeDocument = true): 
   let text = isWholeDocument ? removeFrontmatter(markdown) : markdown;
   text = removeFencedCodeBlocks(text);
   text = removeWritingTargetLines(text);
-  text = text.replace(/^ {0,3}<([A-Za-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*$/gm, "");
-  text = text.replace(/^ {0,3}<\/?[A-Za-z][^>]*>\s*$/gm, "");
+  text = removeHtmlBlocks(text);
   text = text.replace(/^ {0,3}\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "");
   text = text.replace(/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/gm, "");
   text = text.replace(/[ \t]*!\[\[[^\]]+\]\][ \t]*/g, " ");
@@ -690,16 +704,42 @@ function stripMarkdownToReadableText(markdown: string, isWholeDocument = true): 
   text = text.replace(/\[\[([^\]|]+)\|([^\]]+)]]/g, "$2");
   text = text.replace(/\[\[([^\]]+)]]/g, "$1");
   text = text.replace(/\[([^\]]+)]\([^)]*\)/g, "$1");
-  text = text.replace(/^\s{0,3}#{1,6}\s+/gm, "");
-  text = text.replace(/\s+#+\s*$/gm, "");
-  text = text.replace(/^\s{0,3}>\s?/gm, "");
-  text = text.replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+\[[ xX-]\]\s+/gm, "");
-  text = text.replace(/^\s{0,3}(?:[-*+]|\d+[.)])\s+/gm, "");
+  // Quotes and list markers first, so "## 1. Intro" keeps its number as the
+  // plain-text path does, while "> - item" still loses both markers.
+  text = text.replace(/^[ \t]{0,3}>[ \t]?/gm, "");
+  text = text.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX-]\][ \t]+/gm, "");
+  text = text.replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, "");
+  text = text.replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "");
+  text = text.replace(/[ \t]+#+[ \t]*$/gm, "");
   text = text.replace(/[*_~]/g, "");
   text = text.replace(/[ \t]*\|[ \t]*/g, " ");
   text = text.replace(/[=#{}[\]]/g, "");
-  text = text.replace(/<\/?[^>]+>/g, "");
+  text = text.replace(/<!--[\s\S]*?-->/g, "");
+  text = text.replace(/<\/?[A-Za-z][^<>\n]*>/g, "");
   return text;
+}
+
+// Block-level HTML is hidden; inline tags such as <b> only lose their tags.
+const INLINE_HTML_TAGS = new Set(["a", "abbr", "b", "br", "cite", "code", "del", "em", "font", "i",
+  "img", "ins", "kbd", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "u"]);
+
+function removeHtmlBlocks(markdown: string): string {
+  if (!markdown.includes("<")) {
+    return markdown;
+  }
+
+  // An element alone on one line, with no second closing tag inside it.
+  let text = markdown.replace(
+    /^ {0,3}<([A-Za-z][\w-]*)(?:\s[^<>\n]*)?>(?:(?!<\/\1>)[^\n])*<\/\1>[ \t]*$/gm,
+    (element, tag: string) => INLINE_HTML_TAGS.has(tag.toLowerCase()) ? element : ""
+  );
+  // A block whose opening and closing tags are on their own lines.
+  text = text.replace(
+    /^ {0,3}<([A-Za-z][\w-]*)(?:\s[^<>\n]*)?>[ \t]*\n[\s\S]*?^ {0,3}<\/\1>[ \t]*$/gm,
+    (element, tag: string) => INLINE_HTML_TAGS.has(tag.toLowerCase()) ? element : ""
+  );
+  // Any remaining tag alone on its line.
+  return text.replace(/^ {0,3}<\/?[A-Za-z][^<>\n]*>[ \t]*$/gm, "");
 }
 
 function stripPlainText(markdown: string): string {
@@ -717,14 +757,15 @@ function canUsePlainTextFastPath(markdown: string): boolean {
   }
 
   return !/[`*_~[\]!<>{}|=]/.test(markdown)
-    && !/^ {0,3}(?:Target(?:[ \t]*:|[ \t]+)|>\s?|[-+]\s+|\d+[.)]\s+)/im.test(markdown)
+    && !/^ {0,3}(?:Target(?:[ \t]*:|[ \t]+)|>)/im.test(markdown)
+    && !/^[ \t]*(?:[-+]|\d+[.)])[ \t]/m.test(markdown)
     && !/^ {0,3}-{3,}[ \t]*$/m.test(markdown);
 }
 
 export function parseWritingTargetLines(markdown: string): WritingTargetLine[] {
   const lines = splitLines(withoutMarkdownComments(markdown, true));
   const targets: WritingTargetLine[] = [];
-  let inFence: { marker: string; length: number } | null = null;
+  let inFence: Fence | null = null;
   let inFrontmatter = lines[0]?.text.trim() === "---";
 
   for (let index = 0; index < lines.length; index++) {
@@ -742,7 +783,7 @@ export function parseWritingTargetLines(markdown: string): WritingTargetLine[] {
     if (fence) {
       if (!inFence) {
         inFence = fence;
-      } else if (fence.marker === inFence.marker && fence.length >= inFence.length) {
+      } else if (closesFence(inFence, fence)) {
         inFence = null;
       }
       continue;
@@ -1074,7 +1115,7 @@ function withoutMarkdownComments(
   const ranges: { from: number; to: number }[] = [];
   const lines = splitLines(markdown);
   let comment: { from: number; close: string } | null = null;
-  let fence: { marker: string; length: number } | null = null;
+  let fence: Fence | null = null;
   let frontmatter = isWholeDocument && lines[0]?.text.trim() === "---";
 
   for (const [lineIndex, line] of lines.entries()) {
@@ -1089,7 +1130,7 @@ function withoutMarkdownComments(
       if (marker) {
         if (!fence) {
           fence = marker;
-        } else if (marker.marker === fence.marker && marker.length >= fence.length) {
+        } else if (closesFence(fence, marker)) {
           fence = null;
         }
         continue;
@@ -1138,12 +1179,107 @@ function withoutMarkdownComments(
   return chunks.join("");
 }
 
+const EXCLUDED_TEXT_MASK = "\u0000";
+const EXCLUDED_TEXT_PATTERN = /[ \t]*\u0000+[ \t]*/g;
+
+export interface TextRange {
+  from: number;
+  to: number;
+}
+
+/**
+ * Finds text wrapped in the exclusion marker, such as `^^a note to self^^`.
+ * The text stays visible in the note but is left out of every count. Markers
+ * in frontmatter, code, and comments are ignored, a pair may span lines, and
+ * an unclosed marker counts as normal text.
+ */
+export function findExcludedRanges(markdown: string, marker: string | undefined): TextRange[] {
+  marker = marker?.trim() ?? "";
+  if (!marker || !markdown.includes(marker)) {
+    return [];
+  }
+
+  const ranges: TextRange[] = [];
+  const lines = splitLines(markdown);
+  let openFrom: number | null = null;
+  let commentClose: string | null = null;
+  let fence: Fence | null = null;
+  let frontmatter = lines[0]?.text.trim() === "---";
+
+  for (const [lineIndex, line] of lines.entries()) {
+    if (frontmatter) {
+      if (lineIndex > 0 && /^(---|\.\.\.)$/.test(line.text.trim())) {
+        frontmatter = false;
+      }
+      continue;
+    }
+    if (!commentClose) {
+      const fenceMarker = parseFence(line.text);
+      if (fenceMarker) {
+        if (!fence) {
+          fence = fenceMarker;
+        } else if (closesFence(fence, fenceMarker)) {
+          fence = null;
+        }
+        continue;
+      }
+      if (fence) continue;
+    }
+
+    let position = line.from;
+    while (position < line.to) {
+      if (commentClose) {
+        const close = line.text.indexOf(commentClose, position - line.from);
+        if (close < 0) break;
+        position = line.from + close + commentClose.length;
+        commentClose = null;
+      } else if (markdown[position] === "`") {
+        const ticks = /^`+/.exec(line.text.slice(position - line.from))?.[0] ?? "`";
+        const close = line.text.indexOf(ticks, position - line.from + ticks.length);
+        position = close >= 0 ? line.from + close + ticks.length : position + ticks.length;
+      } else if (markdown.startsWith("<!--", position) || markdown.startsWith("%%", position)) {
+        const html = markdown.startsWith("<!--", position);
+        commentClose = html ? "-->" : "%%";
+        position += html ? 4 : 2;
+      } else if (markdown.startsWith(marker, position)) {
+        if (openFrom === null) {
+          openFrom = position;
+        } else {
+          ranges.push({ from: openFrom, to: position + marker.length });
+          openFrom = null;
+        }
+        position += marker.length;
+      } else {
+        position++;
+      }
+    }
+  }
+
+  return ranges;
+}
+
+/** Blanks excluded text while keeping every offset, so headings and targets still line up. */
+function maskExcludedText(markdown: string, marker: string | undefined): string {
+  const ranges = findExcludedRanges(markdown, marker);
+  if (ranges.length === 0) {
+    return markdown;
+  }
+
+  let result = "";
+  let keptFrom = 0;
+  for (const range of ranges) {
+    result += markdown.slice(keptFrom, range.from) + EXCLUDED_TEXT_MASK.repeat(range.to - range.from);
+    keptFrom = range.to;
+  }
+  return result + markdown.slice(keptFrom);
+}
+
 function removeFencedCodeBlocks(markdown: string): string {
   const lines = splitLines(markdown);
   let result = "";
   let lastKeptOffset = 0;
   let fenceStart = -1;
-  let inFence: { marker: string; length: number } | null = null;
+  let inFence: Fence | null = null;
 
   for (const line of lines) {
     const fence = parseFence(line.text);
@@ -1155,7 +1291,7 @@ function removeFencedCodeBlocks(markdown: string): string {
       inFence = fence;
       fenceStart = line.from;
       result += markdown.slice(lastKeptOffset, line.from);
-    } else if (fence.marker === inFence.marker && fence.length >= inFence.length) {
+    } else if (closesFence(inFence, fence)) {
       inFence = null;
       result += "\n";
       lastKeptOffset = line.lineBreakTo;
@@ -1210,14 +1346,33 @@ function parseAtxHeading(line: string): Pick<HeadingCandidate, "level" | "title"
   };
 }
 
-function parseFence(line: string): { marker: string; length: number } | null {
-  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+interface Fence {
+  marker: string;
+  length: number;
+  hasInfo: boolean;
+}
+
+// Fences may sit inside list items (indented) or blockquotes (after ">").
+function parseFence(line: string): Fence | null {
+  const match = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
   if (!match) {
+    return null;
+  }
+
+  const info = match[2].trim();
+  // A backtick fence's info string cannot contain backticks: "```a```" is inline code.
+  if (match[1][0] === "`" && info.includes("`")) {
     return null;
   }
 
   return {
     marker: match[1][0],
-    length: match[1].length
+    length: match[1].length,
+    hasInfo: info.length > 0
   };
+}
+
+/** Only a bare fence line, at least as long as the opening one, closes a block. */
+function closesFence(open: Fence, line: Fence): boolean {
+  return line.marker === open.marker && line.length >= open.length && !line.hasInfo;
 }

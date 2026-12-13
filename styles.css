@@ -815,3 +815,8 @@ body.is-mobile
 .section-meter-settings-scroller {
   overflow-anchor: none;
 }
+
+/* Text wrapped in the exclusion marker: visible, but not counted. */
+.section-meter-excluded {
+  opacity: 0.5;
+}

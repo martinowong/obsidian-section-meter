@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **New:** Wrap text in `^^` to keep it in your note without counting it, such as notes to yourself or research reminders. Excluded text appears faded in the editor, and you can change the marker or turn it off in the Counting settings.
+- **Bugfix:** A `<` in your writing, as in "a < b" or "I <3 this", no longer hides the text after it, and notes with many of them count instantly instead of slowing down.
+- **Bugfix:** Lines that start and end with inline HTML, like `<b>Note</b> … <b>End</b>`, now count the words between the tags.
+- **Bugfix:** Numbered headings such as "## 1. Intro" count the same way in every note.
+- **Bugfix:** Nested list and task markers indented four or more spaces no longer count as words.
+- **Bugfix:** Code blocks inside list items and blockquotes are no longer counted as prose.
+- **Bugfix:** Badges and the status bar no longer stay out of date when you move the cursor into a heading right after typing.
+- **Performance:** Typing in a heading no longer recounts the whole note on every keystroke, and badges whose numbers haven't changed are left untouched instead of being redrawn.
+
 ## 1.5.2
 
 - **Bugfix:** Words with curly apostrophes, such as "John’s", and words joined by typographic hyphens now count as one word.

@@ -93,6 +93,8 @@ Writing-target lines are visible in the note but excluded from word, character, 
 
 Readable-text counting also excludes frontmatter, fenced code, inline code, embeds, comments, and HTML.
 
+Text wrapped in the exclusion marker (`^^` by default, set in Counting settings; empty turns it off) stays visible but is left out of every count. Pairs may span lines; an unclosed marker counts as normal text; markers in frontmatter, code, and comments are ignored. Excluded text is masked with offsets preserved, so headings and target lines inside it still work.
+
 ## Development commands
 
 Install dependencies:

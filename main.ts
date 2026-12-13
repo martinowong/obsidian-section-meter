@@ -49,16 +49,14 @@ import {
   getActiveSectionTargetSummaryAtPosition,
   estimateSeconds,
   parseWritingTargetLine,
+  findExcludedRanges,
   parseWritingTargetLines,
   shouldShowSummary,
   summarizeNoteReadingTime,
   summarizeReadingTimes,
   summarizeSectionReadingTimes
 } from "./src/readingTime";
-import {
-  documentChangesMayAffectHeadings,
-  selectionIntersectsHeading
-} from "./src/headingDecorations";
+import { documentChangesMayAffectHeadings } from "./src/headingDecorations";
 import { TargetCompletionTracker, type TargetCompletion } from "./src/targetCompletion";
 import { containsReadingViewHeadings, ReadingViewStats } from "./src/readingView";
 
@@ -76,6 +74,7 @@ const DEFAULT_SETTINGS: SectionMeterSettings = {
   compactMinutesLabel: "m",
   showTimeAsMinutesOnly: false,
   countCharactersWithSpaces: true,
+  excludeMarker: "^^",
   labelSeparator: ",",
   minimumWordCount: 0,
   hideEmptySections: false,
@@ -1090,8 +1089,6 @@ export function createSectionMeterExtension(
     private selectionStatsRefreshQueued = false;
     private documentStatsUpdateTimer: number | null = null;
     private documentStatsRefreshQueued = false;
-    private documentStatsRefreshDeferred = false;
-    private hasPendingStructuralHeadingChange = false;
     private applySelectionBadgeOverride = true;
     private mobileMeterEl: HTMLElement | null = null;
     private mobileMeterScrollDom: HTMLElement | null = null;
@@ -1134,8 +1131,6 @@ export function createSectionMeterExtension(
       if (documentChangedIdentity) {
         this.cancelDocumentStatsRefresh();
         this.refreshDocumentStats(update.view);
-        this.documentStatsRefreshDeferred = false;
-        this.hasPendingStructuralHeadingChange = false;
         this.decorations = this.buildDecorations(update.view);
       }
       if (update.docChanged && !documentChangedIdentity) {
@@ -1145,44 +1140,26 @@ export function createSectionMeterExtension(
         // place an old badge in ordinary text when a heading is deleted or
         // recreated (especially on mobile). Ordinary prose edits can keep their
         // mapped badges while fresh statistics are prepared.
+        // Typing inside a heading's text is ordinary prose here too: the badge
+        // sits at the heading end with side 1, so mapping keeps it after the
+        // typed text without recounting the whole note on every keystroke.
         const headingStructureChanged = documentChangesMayAffectHeadings(
           getDocumentChanges(update)
         );
-        const editStartedInHeading = update.startState.selection.ranges.some((range) => (
-          selectionIntersectsHeading(range.from, range.to, this.summaries)
-        ));
-
-        if (!headingStructureChanged && editStartedInHeading) {
-          // Keep the badge at the actual end of the heading on every keystroke.
-          // Updating the existing widget DOM avoids the blink caused by removing
-          // and recreating it after a debounce.
-          this.cancelDocumentStatsRefresh();
-          this.refreshDocumentStats(update.view);
-          this.documentStatsRefreshDeferred = false;
-          this.hasPendingStructuralHeadingChange = false;
-          this.decorations = this.buildDecorations(update.view);
-        } else {
-          this.decorations = headingStructureChanged
-            ? Decoration.none
-            : this.decorations.map(update.changes);
-          this.hasPendingStructuralHeadingChange ||= headingStructureChanged;
-          this.queueDocumentStatsRefresh(update.view);
-        }
+        this.decorations = headingStructureChanged
+          ? Decoration.none
+          : this.decorations.map(update.changes);
+        this.queueDocumentStatsRefresh(update.view);
       }
 
       let shouldRebuildDecorations = update.viewportChanged
         && this.documentStatsUpdateTimer === null;
       if (this.documentStatsRefreshQueued) {
+        // Badges compare by what they show, so rebuilding only touches badges
+        // whose numbers changed, even while the cursor is in a heading.
         this.documentStatsRefreshQueued = false;
         this.refreshDocumentStats(update.view);
-        if (this.hasPendingStructuralHeadingChange
-          || !this.selectionIsInsideHeading(update.view)) {
-          shouldRebuildDecorations = true;
-          this.documentStatsRefreshDeferred = false;
-          this.hasPendingStructuralHeadingChange = false;
-        } else {
-          this.documentStatsRefreshDeferred = true;
-        }
+        shouldRebuildDecorations = true;
       }
       if (this.selectionBadgeRefreshQueued) {
         this.selectionBadgeRefreshQueued = false;
@@ -1195,11 +1172,6 @@ export function createSectionMeterExtension(
       }
 
       if (update.selectionSet || update.focusChanged) {
-        if (this.documentStatsRefreshDeferred && !this.selectionIsInsideHeading(update.view)) {
-          this.documentStatsRefreshDeferred = false;
-          this.hasPendingStructuralHeadingChange = false;
-          shouldRebuildDecorations = true;
-        }
         this.applySelectionBadgeOverride = false;
         if (update.view.state.selection.ranges.some((range) => !range.empty)) {
           this.queueSelectionBadgeRefresh(update.view);
@@ -1337,13 +1309,6 @@ export function createSectionMeterExtension(
       }, SELECTION_STATS_INTERVAL_MS);
     }
 
-    private selectionIsInsideHeading(view: EditorView): boolean {
-      return view.state.selection.ranges.some((range) => selectionIntersectsHeading(
-        range.from,
-        range.to,
-        this.summaries
-      ));
-    }
 
     private buildDecorations(view: EditorView): DecorationSet {
       const builder = new RangeSetBuilder<Decoration>();
@@ -1378,16 +1343,6 @@ export function createSectionMeterExtension(
         const seconds = isSelectionTarget ? selectionOverride.seconds : summary.seconds;
         const target = isSelectionTarget ? null : summary.target;
         const scopeLabel = isSelectionTarget ? "Selection stats" : "Heading section stats";
-        const badgeDoc = this.analyzedDoc;
-        const badgeIdentity = this.documentIdentity;
-        const withCurrentHeading = (action: () => void): void => {
-          if (!view.dom.isConnected || view.state.doc !== badgeDoc
-            || getDocumentIdentity(view) !== badgeIdentity) {
-            new Notice("The note changed. Please tap the updated target again.");
-            return;
-          }
-          action();
-        };
 
         builder.add(
           summary.headingEnd,
@@ -1400,15 +1355,7 @@ export function createSectionMeterExtension(
               seconds,
               target,
               scopeLabel,
-              badgeDoc,
-              summary.from,
-              () => ({
-                edit: () => withCurrentHeading(() => openMobileTargetEditor(view, "section", summary.from)),
-                remove: () => withCurrentHeading(() => {
-                  const edit = createWritingTargetTextEdit(badgeDoc.toString(), "section", summary.from, null);
-                  if (edit) view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.text } });
-                })
-              })
+              (element) => this.getBadgeTargetActions(view, element)
             ),
             side: 1
           })
@@ -1416,6 +1363,40 @@ export function createSectionMeterExtension(
       }
 
       return builder.finish();
+    }
+
+    /**
+     * A badge's DOM is reused while its numbers stay the same, so its menu finds
+     * the heading from where the badge is now rather than from when it was drawn.
+     */
+    private getBadgeTargetActions(view: EditorView, element: HTMLElement): BadgeTargetActions {
+      const withCurrentHeading = (action: (headingFrom: number) => void) => (): void => {
+        if (!view.dom.isConnected || !element.isConnected) return;
+        if (view.state.doc !== this.analyzedDoc) {
+          new Notice("Statistics are updating. Please try again in a moment.");
+          return;
+        }
+        let position: number;
+        try {
+          position = view.posAtDOM(element);
+        } catch {
+          return;
+        }
+        const summary = this.summaries.find((section) => section.headingEnd === position);
+        if (!summary?.target) {
+          new Notice("The note changed. Please tap the updated target again.");
+          return;
+        }
+        action(summary.from);
+      };
+
+      return {
+        edit: withCurrentHeading((from) => openMobileTargetEditor(view, "section", from)),
+        remove: withCurrentHeading((from) => {
+          const edit = createWritingTargetTextEdit(view.state.doc.toString(), "section", from, null);
+          if (edit) view.dispatch({ changes: { from: edit.from, to: edit.to, insert: edit.text } });
+        })
+      };
     }
 
     private scheduleMobileMeterUpdate(view: EditorView): void {
@@ -1467,8 +1448,37 @@ export function createSectionMeterExtension(
     ViewPlugin.fromClass(SectionMeterViewPlugin, {
       decorations: (plugin) => plugin.decorations
     }),
-    getSettings().showTargetChips ? targetLineChipExtension : []
+    getSettings().showTargetChips ? targetLineChipExtension : [],
+    getSettings().excludeMarker ? createExcludedTextExtension(getSettings().excludeMarker) : []
   ];
+}
+
+/** Fades text wrapped in the exclusion marker so it is clear it isn't counted. */
+function createExcludedTextExtension(marker: string): Extension {
+  const fade = Decoration.mark({ class: "section-meter-excluded" });
+  const build = (view: EditorView): DecorationSet => {
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const range of findExcludedRanges(view.state.doc.toString(), marker)) {
+      builder.add(range.from, range.to, fade);
+    }
+    return builder.finish();
+  };
+
+  return ViewPlugin.fromClass(class implements PluginValue {
+    decorations: DecorationSet;
+
+    constructor(view: EditorView) {
+      this.decorations = build(view);
+    }
+
+    update(update: ViewUpdate) {
+      if (update.docChanged) {
+        this.decorations = build(update.view);
+      }
+    }
+  }, {
+    decorations: (plugin) => plugin.decorations
+  });
 }
 
 /**
@@ -1876,9 +1886,7 @@ class ReadingTimeWidget extends WidgetType {
     private readonly seconds: number,
     private readonly target: WritingTargetProgress | null,
     private readonly scopeLabel: string,
-    private readonly doc: Text,
-    private readonly position: number,
-    private readonly getTargetActions: () => BadgeTargetActions | null
+    private readonly getTargetActions: (element: HTMLElement) => BadgeTargetActions | null
   ) {
     super();
   }
@@ -1889,9 +1897,7 @@ class ReadingTimeWidget extends WidgetType {
       && this.characterCount === other.characterCount
       && this.seconds === other.seconds
       && targetProgressesEqual(this.target, other.target)
-      && this.scopeLabel === other.scopeLabel
-      && this.doc === other.doc
-      && this.position === other.position;
+      && this.scopeLabel === other.scopeLabel;
   }
 
   updateDOM(dom: HTMLElement): boolean {
@@ -2306,6 +2312,17 @@ class SectionMeterSettingTab extends PluginSettingTab {
       heading: "Counting",
       items: [
         this.createReadingSpeedSetting(),
+        this.createTextSetting(
+          "Exclude text between",
+          "Text wrapped in this marker stays in your note but isn't counted, like ^^a note to self^^. Leave empty to turn this off.",
+          "Off",
+          () => this.plugin.settings.excludeMarker,
+          async (value) => {
+            this.plugin.settings.excludeMarker = value;
+            await this.plugin.saveSettings();
+          },
+          { aliases: ["Exclusion marker", "Exclude from count", "Ignore text", "Don't count"] }
+        ),
         this.createToggleSetting(
           "Count spaces in characters",
           "Count normalized spaces between words in character counts.",
@@ -2999,6 +3016,7 @@ function normalizeSettings(settings: StoredSettings): SectionMeterSettings {
         settings.countCharactersWithSpaces,
         DEFAULT_SETTINGS.countCharactersWithSpaces
       ),
+    excludeMarker: normalizeExcludeMarker(settings.excludeMarker),
     labelSeparator: normalizeSeparator(settings.labelSeparator),
     // "Hide empty sections" is now a minimum of one word.
     minimumWordCount: settings.hideEmptySections === true
@@ -3047,6 +3065,14 @@ function normalizeSettings(settings: StoredSettings): SectionMeterSettings {
     mobileMeterPosition: normalizeMobileMeterPosition(settings.mobileMeterPosition),
     previewSticky: normalizeBoolean(settings.previewSticky, DEFAULT_SETTINGS.previewSticky)
   };
+}
+
+/** An empty marker turns exclusion off; spaces would make it match ordinary prose. */
+function normalizeExcludeMarker(value: unknown): string {
+  if (typeof value !== "string") {
+    return DEFAULT_SETTINGS.excludeMarker;
+  }
+  return value.replace(/\s/g, "").slice(0, 8);
 }
 
 function readStoredSettings(value: unknown): StoredSettings {
@@ -3132,7 +3158,7 @@ function createReadingTimeBadge(
   extraClass = "",
   interactiveStats = false,
   scopeLabel = "Reading stats",
-  getTargetActions?: () => BadgeTargetActions | null
+  getTargetActions?: (element: HTMLElement) => BadgeTargetActions | null
 ): HTMLElement {
   const badge = createSpan();
   badge.className = ["section-meter-badge", extraClass].filter(Boolean).join(" ");
@@ -3147,7 +3173,7 @@ function createReadingTimeBadge(
     const targetGroup = createBadgeTargetGroupEl(target);
     if (getTargetActions) {
       addBadgeMenuHandlers(targetGroup, "Target actions", () => {
-        const actions = getTargetActions();
+        const actions = getTargetActions(targetGroup);
         return actions ? new Menu()
           .addItem((item) => item.setTitle("Edit target").setIcon("pencil").onClick(actions.edit))
           .addItem((item) => item.setTitle("Remove target").setIcon("trash").setWarning(true).onClick(actions.remove)) : null;

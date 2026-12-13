@@ -64,6 +64,7 @@ import SectionMeterPlugin, { createSectionMeterExtension, createWritingTargetPre
 import { MarkdownView, editorLivePreviewField } from "obsidian";
 
 const editors: EditorView[] = [];
+const waitForStatsRefresh = () => new Promise((resolve) => setTimeout(resolve, 160));
 
 beforeEach(() => {
   vi.stubGlobal("createSpan", () => document.createElement("span"));
@@ -187,6 +188,8 @@ describe("editor badge integration", () => {
     expect(editor.dom.querySelector(".section-meter-badge")).toBe(badge);
     staleRemove();
     expect(editor.state.doc.toString()).toContain("Target: 10 words");
+    await waitForStatsRefresh();
+    expect(editor.dom.querySelector(".section-meter-badge")).toBe(badge);
     const stats = badge.querySelector<HTMLElement>(".section-meter-badge-label")!;
     stats.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await host.menus.at(-1)![0].run();
@@ -438,7 +441,51 @@ describe("editor badge integration", () => {
     expect(chipValues(editor)).toEqual(["250 words"]);
   });
 
-  it("seeds a new file even when it shares the previous note's exact content", () => {
+  it("fades excluded text in the editor and leaves it out of badges", () => {
+    const doc = "# Draft\none ^^skip these words^^ two";
+    const createExcludeEditor = (excludeMarker: string) => {
+      const editor = new EditorView({ parent: document.body, state: EditorState.create({
+        doc,
+        extensions: [createSectionMeterExtension(
+          () => ({ ...new SectionMeterPlugin({} as App, {} as PluginManifest).settings, excludeMarker }),
+          () => {}, () => {}, () => {}, () => {})]
+      }) });
+      editors.push(editor);
+      return editor;
+    };
+    const faded = (editor: EditorView) => [...editor.dom.querySelectorAll(".section-meter-excluded")]
+      .map((element) => element.textContent).join("");
+
+    const editor = createExcludeEditor("^^");
+    expect(faded(editor)).toBe("^^skip these words^^");
+    expect(editor.dom.querySelector(".section-meter-badge")?.textContent).toContain("2 words");
+
+    editor.dispatch({ changes: { from: doc.length, insert: " ^^three" } });
+    expect(faded(editor)).toBe("^^skip these words^^");
+
+    const off = createExcludeEditor("");
+    expect(faded(off)).toBe("");
+    expect(off.dom.querySelector(".section-meter-badge")?.textContent).toContain("5 words");
+  });
+
+  it("stores the exclusion marker without spaces", async () => {
+    const app = { vault: { on: () => ({}) }, workspace: {
+      getLeavesOfType: () => [], getActiveViewOfType: () => null,
+      on: () => ({}), onLayoutReady: () => {}
+    }} as unknown as App;
+    const plugin = new SectionMeterPlugin(app, {} as PluginManifest);
+    plugin.loadData = async () => ({ excludeMarker: " ; ; " });
+    await plugin.onload();
+    expect(plugin.settings.excludeMarker).toBe(";;");
+    plugin.onunload();
+
+    const fresh = new SectionMeterPlugin(app, {} as PluginManifest);
+    await fresh.onload();
+    expect(fresh.settings.excludeMarker).toBe("^^");
+    fresh.onunload();
+  });
+
+  it("seeds a new file even when it shares the previous note's exact content", async () => {
     let identity = "first.md";
     const reached = vi.fn();
     const editor = createEditor("# Section\nTarget: 3 words\none two", false, {
@@ -447,6 +494,7 @@ describe("editor badge integration", () => {
     identity = "second.md";
     editor.dispatch({});
     editor.dispatch({ changes: { from: editor.state.doc.length, insert: " three" } });
+    await waitForStatsRefresh();
     expect(reached).toHaveBeenCalledTimes(1);
     expect(editor.dom.querySelectorAll(".section-meter-badge")).toHaveLength(1);
   });
@@ -589,13 +637,14 @@ describe("editor badge integration", () => {
     plugin.onunload();
   });
 
-  it("notifies on the first target crossing but not when opening a different completed note", () => {
+  it("notifies on the first target crossing but not when opening a different completed note", async () => {
     const reached = vi.fn();
     let identity = "first.md";
     const editor = createEditor("# Section\nTarget: 3 words\none two", false, {
       reached, documentIdentity: () => identity
     });
     editor.dispatch({ changes: { from: editor.state.doc.length, insert: " three" } });
+    await waitForStatsRefresh();
     expect(reached).toHaveBeenCalledTimes(1);
     expect(reached.mock.calls[0][1][0].label).toBe("Section");
     identity = "second.md";
@@ -799,6 +848,44 @@ describe("editor badge integration", () => {
     second.destroy();
     editors.splice(editors.indexOf(second), 1);
     expect(meter?.isConnected).toBe(true);
+  });
+
+  it("updates badges when the cursor moves into a heading before the refresh", async () => {
+    const status = vi.fn();
+    const editor = createEditor("# First\none\n# Second\ntwo", false, { status });
+    editor.dispatch({ selection: { anchor: editor.state.doc.length } });
+    editor.dispatch({ changes: { from: editor.state.doc.length, insert: " three four" } });
+    editor.dispatch({ selection: { anchor: 3 } });
+    await waitForStatsRefresh();
+    const labels = [...editor.dom.querySelectorAll(".section-meter-badge-label")].map((label) => label.textContent);
+    expect(labels[1]).toContain("3 words");
+    expect(status.mock.calls.at(-1)?.[0]).toMatchObject({ note: { wordCount: 6 } });
+  });
+
+  it("keeps typing in a heading cheap and its badge at the heading end", async () => {
+    const status = vi.fn();
+    const editor = createEditor("# Title\none two\n# Other\nthree", false, { status });
+    editor.dispatch({ selection: { anchor: 7 } });
+    const badge = editor.dom.querySelector<HTMLElement>(".section-meter-badge")!;
+    status.mockClear();
+    editor.dispatch({ changes: { from: 7, insert: "s" }, selection: { anchor: 8 } });
+    expect(status).not.toHaveBeenCalled();
+    expect(editor.state.doc.line(1).text).toBe("# Titles");
+    expect(editor.dom.querySelector(".section-meter-badge")).toBe(badge);
+    expect(editor.dom.querySelector(".cm-line")?.textContent?.startsWith("# Titles")).toBe(true);
+    await waitForStatsRefresh();
+    expect(editor.dom.querySelector(".section-meter-badge")).toBe(badge);
+    expect(status).toHaveBeenCalled();
+  });
+
+  it("leaves unchanged badges' content alone when another section changes", async () => {
+    const editor = createEditor("# First\none\n# Second\ntwo");
+    const firstLabel = editor.dom.querySelector(".section-meter-badge-label");
+    editor.dispatch({ changes: { from: editor.state.doc.length, insert: " three" } });
+    await waitForStatsRefresh();
+    const labels = editor.dom.querySelectorAll(".section-meter-badge-label");
+    expect(labels[0]).toBe(firstLabel);
+    expect(labels[1].textContent).toContain("2 words");
   });
 
   it("keeps a reused stats badge non-editable after its content changes", () => {

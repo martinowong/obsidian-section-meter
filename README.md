@@ -116,6 +116,19 @@ It counts text in paragraphs, lists, blockquotes, links, and table cells. It exc
 - Embeds
 - Comments and HTML
 - Writing-target lines
+- Text wrapped in `^^`
+
+### Leaving text out of the count
+
+Wrap anything you want to keep in the note but not count in `^^`:
+
+```markdown
+The storm reached the harbour at dawn. ^^Check the tide tables for this.^^
+```
+
+Only "The storm reached the harbour at dawn." is counted. The excluded text stays visible and appears faded in the editor. A pair can span several lines or paragraphs, and a `^^` without a closing partner counts as normal text. Markers inside code and comments are ignored.
+
+You can change the marker, or leave it empty to turn this off, under **Counting** in the settings.
 
 Character counts can include or exclude spaces. Reading-time estimates use an adjustable words-per-minute setting.
 
@@ -129,7 +142,7 @@ Settings are grouped by what you're adjusting, with a live preview at the top th
 - **Status bar:** whole-note and selected-text stats, with their own choice of words, reading time, or characters; turn off both whole-note and selected-text stats to hide the status bar completely
 - **Writing targets:** count, percentage, or remaining labels; theme-accent or classic progress colours; the overage warning; target lines as chips; reached notifications; quick presets; and the mobile sticky meter
 - **Label format:** compact labels, minutes-only reading time, and the separator
-- **Counting:** reading speed and whether character counts include spaces
+- **Counting:** reading speed, the marker for text left out of the count, and whether character counts include spaces
 
 ## Limitations
 

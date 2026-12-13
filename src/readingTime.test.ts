@@ -4,6 +4,7 @@ import {
   countReadableCharacters,
   countReadableWords,
   createWritingTargetTextEdit,
+  findExcludedRanges,
   formatReadingTime,
   formatSeconds,
   formatWritingTargetCountLabel,
@@ -31,6 +32,7 @@ const settings = {
   compactMinutesLabel: "m",
   showTimeAsMinutesOnly: false,
   countCharactersWithSpaces: true,
+  excludeMarker: "^^",
   labelSeparator: ",",
   minimumWordCount: 0,
   hideEmptySections: false,
@@ -64,6 +66,102 @@ describe("manual test-vault fixture", () => {
     expect(summaries.sections.find((section) => section.title === "Character target shorthand"))
       .toMatchObject({ characterCount: 11, target: { metric: "characters", targetValue: 30 } });
     expect(summaries.sections.find((section) => section.title === "Target-like prose")?.target).toBeNull();
+  });
+});
+
+describe("excluded text", () => {
+  const note = (markdown: string, marker = "^^") =>
+    summarizeNoteReadingTime(markdown, { ...settings, excludeMarker: marker });
+
+  it("leaves text between markers out of word and character counts", () => {
+    expect(note("one two ^^three four^^ five").wordCount).toBe(3);
+    expect(note("one two ^^three four^^ five").characterCount).toBe("one two five".length);
+    expect(note("^^Note to self: check this.^^").wordCount).toBe(0);
+    expect(countReadableWords("alpha ^^beta^^ gamma", "^^")).toBe(2);
+    expect(countReadableCharacters("alpha ^^beta^^ gamma", false, "^^")).toBe(10);
+  });
+
+  it("does not join the words on either side", () => {
+    expect(note("alpha^^beta^^gamma").wordCount).toBe(2);
+  });
+
+  it("spans lines and paragraphs", () => {
+    expect(note("Intro ^^first\n\nsecond paragraph^^ outro").wordCount).toBe(2);
+    expect(note("Keep this.\n^^\nSkip all of this.\n^^\nAnd this.").wordCount).toBe(4);
+  });
+
+  it("counts an unclosed marker as normal text", () => {
+    expect(note("one ^^two three").wordCount).toBe(3);
+    expect(note("^^a^^ b ^^c d").wordCount).toBe(3);
+  });
+
+  it("ignores markers in code, comments, and frontmatter", () => {
+    expect(note("one `x ^^ y` two ^^ three").wordCount).toBe(3);
+    expect(note("```\n^^\n```\nalpha ^^beta").wordCount).toBe(2);
+    expect(note("alpha %% ^^ %% beta ^^gamma").wordCount).toBe(3);
+    expect(note("---\ntitle: ^^\n---\nalpha ^^beta").wordCount).toBe(2);
+  });
+
+  it("uses a custom marker, and an empty marker turns exclusion off", () => {
+    expect(note("one ;;two;; three", ";;").wordCount).toBe(2);
+    expect(note("one ^^two^^ three", ";;").wordCount).toBe(3);
+    expect(note("one ^^two^^ three", "").wordCount).toBe(3);
+    expect(note("one ^^two^^ three", "  ").wordCount).toBe(3);
+  });
+
+  it("keeps headings and targets inside excluded text working", () => {
+    const markdown = "# One\nalpha ^^beta\n## Two\nTarget: 5 words\ngamma^^ delta\n# Three\nepsilon";
+    const summaries = summarizeReadingTimes(markdown, settings);
+    expect(summaries.sections.map((section) => [section.title, section.wordCount]))
+      .toEqual([["One", 2], ["Two", 1], ["Three", 1]]);
+    expect(summaries.sections[1].target?.currentValue).toBe(1);
+    expect(summaries.note.wordCount).toBe(5);
+  });
+
+  it("finds ranges that include the markers", () => {
+    const markdown = "a ^^b^^ c ^^d";
+    expect(findExcludedRanges(markdown, "^^")).toEqual([{ from: 2, to: 7 }]);
+    expect(summarizeSectionReadingTimes("# H\n^^x^^ y", settings)[0].wordCount).toBe(1);
+  });
+});
+
+describe("counting edge cases fixed in 1.5.3", () => {
+  it("keeps text after a less-than sign that does not start a tag", () => {
+    expect(countReadableWords("If a < b we stop.\nOne two three four five.\nThen x -> y.")).toBe(13);
+    expect(countReadableWords("I <3 this **plugin**")).toBe(4);
+    expect(countReadableWords("Keep <span>inline</span> text")).toBe(3);
+  });
+
+  it("still hides an HTML comment the comment pass did not reach", () => {
+    expect(countReadableWords("---\n<!-- html comment -->")).toBe(0);
+  });
+
+  it("does not hide text between inline tags at the start and end of a line", () => {
+    expect(countReadableWords("<b>Note</b> alpha beta gamma delta epsilon <b>End</b>")).toBe(7);
+    expect(countReadableWords("<div>\nhidden html\n</div>\nafter")).toBe(1);
+    expect(countReadableWords("<div>hidden html words</div>\nafter")).toBe(1);
+  });
+
+  it("counts numbered headings the same with and without other formatting", () => {
+    expect(countReadableWords("## 1. Intro\nplain")).toBe(3);
+    expect(countReadableWords("## 1. Intro\n**bold**")).toBe(3);
+  });
+
+  it("strips list and task markers at any indentation", () => {
+    expect(countReadableWords("1. one\n    1. two\n    2. three")).toBe(3);
+    expect(countReadableWords("- one\n        - [x] two\n    * three")).toBe(3);
+  });
+
+  it("skips code fences inside list items and blockquotes", () => {
+    expect(countReadableWords("- item\n    ```\n    code words here\n    ```\n- next")).toBe(2);
+    expect(countReadableWords("> quote\n> ```\n> code words\n> ```\n> end")).toBe(2);
+    expect(parseHeadingSections("- item\n  ```\n  # not a heading\n  ```\n# Real")
+      .map((section) => section.title)).toEqual(["Real"]);
+  });
+
+  it("only closes a fence with a bare fence line", () => {
+    expect(countReadableWords("```\ncode\n```ts\nstill code\n```\nafter")).toBe(1);
+    expect(countReadableWords("```inline``` text after")).toBe(2);
   });
 });
 
